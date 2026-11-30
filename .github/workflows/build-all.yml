@@ -89,6 +89,12 @@ jobs:
             echo "::error::Inno Setup 未找到，无法生成安装包"
             exit 1
           }
+          # 6.7+ 不再自带中文语言包，下载官方 unofficial 翻译；失败则自动用英文界面
+          try {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile ChineseSimplified.isl -UseBasicParsing
+          } catch {
+            Write-Host "中文语言包下载失败，安装界面将使用英文"
+          }
           & $iscc installer.iss *> iscc.log
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "WorkshopHaul-x86_64-Windows-Setup.exe")) {
             $tail = (Get-Content iscc.log -Tail 40) -join '%0A'

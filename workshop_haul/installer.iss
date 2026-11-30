@@ -22,7 +22,11 @@ ArchitecturesInstallIn64BitMode=x64
 UninstallDisplayIcon={app}\{#ExeName}
 
 [Languages]
-Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#if FileExists("ChineseSimplified.isl")
+Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
+#else
+Name: "english"; MessagesFile: "compiler:Default.isl"
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
