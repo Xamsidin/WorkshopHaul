@@ -1,17 +1,8 @@
 # WorkshopHaul
 
-Steam 创意工坊下载器 - 真正的跨平台应用
+Steam 创意工坊下载器 - 跨平台应用 (Windows/Linux/Android)
 
 ![WorkshopHaul](workshop_haul/assets/icons/app_icon.png)
-
-## ✨ 特点
-
-- 🎨 **三平台 UI 完全一致** - Flutter 自绘引擎，Windows/Linux/Android 像素级一致
-- 📦 **一套代码** - Dart 编写，无平台特定代码
-- 🎯 **功能完整** - 搜游戏、解析 URL、下载、历史记录
-- 🌙 **暗色主题** - 护眼的深色配色方案
-- 🖼 **游戏图标** - 自动加载 Steam 商店图标
-- 📱 **响应式布局** - 适配手机/平板/桌面
 
 ## 📦 下载
 
@@ -116,18 +107,6 @@ workshop_haul/
 ├── linux/                        # Linux 平台
 └── windows/                      # Windows 平台
 ```
-
-## 🎨 UI 设计
-
-三平台完全一致的暗色主题：
-
-- **主背景**: `#1E1E2E` (深蓝灰)
-- **卡片背景**: `#313244`
-- **主色调**: `#31748F` (青蓝)
-- **高亮色**: `#89B4FA` (亮蓝)
-- **文字**: `#CDD6F4` (浅灰)
-- **成功**: `#A6E3A1` (绿色)
-- **错误**: `#F38BA8` (红色)
 
 ## ⚠️ 注意事项
 
