@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="workshop_haul/assets/icons/icon_256.png" width="128" alt="WorkshopHaul">
+</p>
+
 # WorkshopHaul
 
 免 Steam 客户端的创意工坊下载器，Windows / Linux / Android 三平台通用。
@@ -13,9 +17,9 @@
 
 | 平台 | 文件 | 使用方法 |
 |------|------|----------|
-| Windows | `WorkshopHaul-Windows.zip` | 解压后运行 `workshop_haul.exe`（Win10/11 64位） |
-| Linux | `WorkshopHaul-x86_64.AppImage` | `chmod +x` 后双击运行 |
-| Android | `app-arm64-v8a-release.apk` | 传到手机安装，需允许"未知来源"（Android 5.0+） |
+| Windows | `WorkshopHaul-x86_64-Windows.zip` | 解压后运行 `workshop_haul.exe`（Win10/11 64位） |
+| Linux | `WorkshopHaul-x86_64-Linux.AppImage` | `chmod +x` 后双击运行 |
+| Android | `WorkshopHaul-arm64-v8a-Android.apk` | 传到手机安装，需允许"未知来源"（Android 5.0+） |
 
 Android 架构选择：现代手机用 `arm64-v8a`，老设备用 `armeabi-v7a`，模拟器用 `x86_64`。
 
