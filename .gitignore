@@ -1,0 +1,37 @@
+# Flutter/Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+workshop_haul/build/
+
+# Android
+workshop_haul/android/.gradle/
+workshop_haul/android/app/build/
+workshop_haul/android/local.properties
+
+# Windows
+workshop_haul/windows/flutter/generated_plugin_registrant.cc
+workshop_haul/windows/flutter/generated_plugin_registrant.h
+workshop_haul/windows/flutter/generated_plugins.cmake
+
+# Linux
+workshop_haul/linux/flutter/generated_plugin_registrant.cc
+workshop_haul/linux/flutter/generated_plugin_registrant.h
+workshop_haul/linux/flutter/generated_plugins.cmake
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.log
+*.tmp

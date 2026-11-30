@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WorkshopHaul
+Comment=Steam Workshop 下载器
+Exec=workshop_haul
+Icon=workshophaul
+Categories=Network;Game;
+Keywords=steam;workshop;download;
+StartupNotify=true
