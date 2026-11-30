@@ -26,11 +26,48 @@ jobs:
         run: |
           flutter pub get
           flutter build linux --release
-      - name: Upload Linux Build
+      - name: Package Linux AppImage
+        working-directory: workshop_haul
+        run: |
+          # 创建 AppDir
+          mkdir -p AppDir/usr/bin
+          cp -r build/linux/x64/release/bundle/* AppDir/usr/bin/
+
+          # 创建 AppRun
+          cat > AppDir/AppRun << 'APPRUN'
+          #!/bin/bash
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE/usr/bin/lib:$LD_LIBRARY_PATH"
+          exec "$HERE/usr/bin/workshop_haul" "$@"
+          APPRUN
+          chmod +x AppDir/AppRun
+
+          # 创建 .desktop
+          cat > AppDir/workshophaul.desktop << 'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=WorkshopHaul
+          Comment=Steam Workshop Downloader
+          Exec=workshop_haul
+          Icon=workshophaul
+          Categories=Network;Game;
+          DESKTOP
+
+          # 复制图标
+          cp assets/icons/icon_256.png AppDir/workshophaul.png
+
+          # 下载 appimagetool (用 GitHub 镜像加速)
+          wget -q --show-progress https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage || \
+          wget -q --show-progress https://ghproxy.com/https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+
+          # 打包
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir WorkshopHaul-x86_64.AppImage
+      - name: Upload Linux Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WorkshopHaul-Linux
-          path: workshop_haul/build/linux/x64/release/bundle/
+          name: linux-build
+          path: workshop_haul/WorkshopHaul-x86_64.AppImage
 
   build-windows:
     runs-on: windows-latest
@@ -40,16 +77,25 @@ jobs:
         with:
           flutter-version: '3.24.5'
           channel: 'stable'
+      - name: Enable Windows Desktop
+        run: flutter config --enable-windows-desktop
       - name: Build Windows
         working-directory: workshop_haul
         run: |
           flutter pub get
-          flutter build windows --release
-      - name: Upload Windows Build
+          flutter doctor -v
+          flutter build windows --release --verbose
+      - name: Package Windows ZIP
+        working-directory: workshop_haul
+        shell: pwsh
+        run: |
+          cd build/windows/x64/runner/Release
+          Compress-Archive -Path * -DestinationPath ../../../../../WorkshopHaul-Windows.zip -Force
+      - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WorkshopHaul-Windows
-          path: workshop_haul/build/windows/x64/runner/Release/
+          name: windows-build
+          path: workshop_haul/WorkshopHaul-Windows.zip
 
   build-android:
     runs-on: ubuntu-latest
@@ -68,11 +114,62 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release --split-per-abi
-      - name: Upload Android APKs
+      - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: WorkshopHaul-Android
+          name: android-build
           path: |
             workshop_haul/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
             workshop_haul/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             workshop_haul/build/app/outputs/flutter-apk/app-x86_64-release.apk
+
+  create-release:
+    needs: [build-linux, build-windows, build-android]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION="v1.0.0-$(date +%Y%m%d)-${GITHUB_SHA:0:7}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $VERSION"
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: WorkshopHaul ${{ steps.version.outputs.version }}
+          body: |
+            ## WorkshopHaul 跨平台下载器
+
+            ### 📦 下载说明
+
+            - **Windows**: 下载 `WorkshopHaul-Windows.zip`，解压后运行 `workshop_haul.exe`
+            - **Linux**: 下载 `WorkshopHaul-x86_64.AppImage`，添加执行权限后运行
+            - **Android**: 下载对应架构的 APK（大多数手机选 `arm64-v8a`）
+
+            ### 📱 Android 架构说明
+            - `arm64-v8a`: 现代手机（推荐）
+            - `armeabi-v7a`: 老旧手机
+            - `x86_64`: 模拟器
+
+            ---
+            Commit: ${{ github.sha }}
+          files: |
+            artifacts/linux-build/WorkshopHaul-x86_64.AppImage
+            artifacts/windows-build/WorkshopHaul-Windows.zip
+            artifacts/android-build/app-arm64-v8a-release.apk
+            artifacts/android-build/app-armeabi-v7a-release.apk
+            artifacts/android-build/app-x86_64-release.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
