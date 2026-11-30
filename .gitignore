@@ -45,3 +45,4 @@ dist/
 appimagetool
 linuxdeploy
 linuxdeploy-plugin-gtk
+upload.sh

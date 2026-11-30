@@ -1,35 +1,28 @@
 # WorkshopHaul
 
-Steam 创意工坊下载器 - 跨平台应用 (Windows/Linux/Android)
+免 Steam 客户端的创意工坊下载器，Windows / Linux / Android 三平台通用。
 
-![WorkshopHaul](workshop_haul/assets/icons/app_icon.png)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-blue)]()
+[![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)]()
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Xamsidin/WorkshopHaul?include_prereleases)](https://github.com/Xamsidin/WorkshopHaul/releases)
 
-## 📦 下载
+## 📦 下载安装
 
-### Windows
-- 文件: `WorkshopHaul-Windows.zip`
-- 解压后运行 `workshop_haul.exe`
-- 支持 Windows 10/11 (64位)
+到 [Releases 页面](https://github.com/Xamsidin/WorkshopHaul/releases/latest) 下载对应平台的文件：
 
-### Linux
-- 文件: `WorkshopHaul-x86_64.AppImage`
-- `chmod +x WorkshopHaul-x86_64.AppImage`
-- 双击运行或 `./WorkshopHaul-x86_64.AppImage`
-- 支持 Ubuntu 20.04+ / Fedora 35+ / Arch 等
+| 平台 | 文件 | 使用方法 |
+|------|------|----------|
+| Windows | `WorkshopHaul-Windows.zip` | 解压后运行 `workshop_haul.exe`（Win10/11 64位） |
+| Linux | `WorkshopHaul-x86_64.AppImage` | `chmod +x` 后双击运行 |
+| Android | `app-arm64-v8a-release.apk` | 传到手机安装，需允许"未知来源"（Android 5.0+） |
 
-### Android
-- 文件: `app-arm64-v8a-release.apk` (推荐)
-- 允许"未知来源"安装
-- 支持 Android 5.0+ (API 21+)
-- 另有 armeabi-v7a (老设备) 和 x86_64 (模拟器)
+Android 架构选择：现代手机用 `arm64-v8a`，老设备用 `armeabi-v7a`，模拟器用 `x86_64`。
 
-## 🚀 功能
+## 🚀 使用说明
 
 ### 1. 搜游戏 AppID
-- 输入游戏名（支持中英文）
-- 显示游戏图标、名称、AppID
-- 免费游戏标记
-- 点击自动填入下载页
+输入游戏名（支持中英文），显示游戏图标、名称、AppID，点击自动填入下载页。
 
 ### 2. 解析创意工坊 URL
 支持多种格式：
@@ -40,95 +33,67 @@ Steam 创意工坊下载器 - 跨平台应用 (Windows/Linux/Android)
 - `AppID,WorkshopID` 格式
 
 ### 3. 下载物品
-- 直接调用 Steam Web API
-- 无需 SteamCMD（桌面版可选）
-- 实时进度显示
-- 下载日志查看
+直接调用 Steam Web API 下载，无需安装 Steam / SteamCMD，带实时进度和日志。
 
 ### 4. 下载历史
-- 按游戏分组显示
-- 物品预览图
-- 下载时间、文件大小
-- 重新下载 / 删除记录
-- 本地存储（最多 100 条）
+按游戏分组，显示预览图、时间、大小，支持重新下载和删除记录，本地存储最多 100 条。
 
 ## 🛠 从源码构建
 
-### 环境要求
-- Flutter 3.24.5+
-- Dart 3.5.4+
-- Linux: clang, cmake, ninja-build, libgtk-3-dev
-- Windows: Visual Studio 2022 (C++ 桌面开发)
-- Android: Android SDK, Java 17
-
-### 构建步骤
+环境要求：Flutter 3.24.5+，Dart 3.5.4+
 
 ```bash
-# 克隆仓库
-git clone <repo-url>
-cd workshop_haul
-
-# 安装依赖
+git clone https://github.com/Xamsidin/WorkshopHaul.git
+cd WorkshopHaul/workshop_haul
 flutter pub get
 
-# Linux
+# Linux（需要 clang cmake ninja-build libgtk-3-dev）
 flutter build linux --release
 
-# Windows
+# Windows（需要 Visual Studio 2022 C++ 桌面开发）
 flutter build windows --release
 
-# Android
+# Android（需要 Android SDK + Java 17）
 flutter build apk --release --split-per-abi
 ```
 
-### GitHub Actions 自动构建
+Push 到 main 分支会自动触发 GitHub Actions 构建三平台并发布 Release。
 
-Push 代码后自动构建三平台，在 Actions 页面下载构建产物。
-
-## 📁 项目结构
+<details>
+<summary>📁 项目结构</summary>
 
 ```
 workshop_haul/
 ├── lib/
 │   ├── main.dart                 # 应用入口
-│   ├── screens/                  # 界面
-│   │   ├── home_screen.dart      # 主界面 (Tab 导航)
-│   │   ├── search_tab.dart       # 搜游戏
-│   │   ├── download_tab.dart     # 下载
-│   │   └── history_tab.dart      # 历史
-│   ├── services/                 # 业务逻辑
-│   │   ├── steam_service.dart    # Steam API
-│   │   └── history_service.dart  # 历史记录
-│   └── utils/
-│       └── theme.dart            # 主题配置 (三平台一致)
-├── assets/
-│   └── icons/                    # 应用图标
+│   ├── screens/                  # 界面（搜游戏 / 下载 / 历史）
+│   ├── services/                 # Steam API + 历史记录存储
+│   └── utils/theme.dart          # 主题配置
+├── assets/icons/                 # 应用图标
 ├── android/                      # Android 平台
 ├── linux/                        # Linux 平台
 └── windows/                      # Windows 平台
 ```
+</details>
 
 ## ⚠️ 注意事项
 
-### 网络要求
-- 需要能访问 Steam API
-- 国内用户可能需要代理/VPN
+- 需要能访问 Steam API，国内用户可能需要代理
+- 部分物品需要 Steam 账号登录才能下载，私人物品无法下载
+- 下载的文件是 Steam 原始格式（.vpk/.zip 等），手机上下载后一般需传到电脑使用
+- 大文件（>500MB）移动端可能下载失败
 
-### 下载限制
-- 部分物品需要 Steam 账号登录
-- 私人物品无法下载
-- 大文件 (>500MB) 移动端可能失败
+## 🐛 问题反馈
 
-### 文件格式
-- 下载的是 Steam 原始格式 (.vpk/.zip 等)
-- 手机上下载后需要传到电脑使用
+到 [Issues](https://github.com/Xamsidin/WorkshopHaul/issues) 提交 bug 或功能建议，有模板可填。
+
+如果这个项目对你有帮助，欢迎点个 Star ⭐
 
 ## 📄 许可证
 
-MIT License
+[MIT License](LICENSE)
 
 ## 🙏 致谢
 
 - Flutter 团队 - 跨平台框架
 - Valve - Steam Web API
-- 图标设计 - 用户定制
