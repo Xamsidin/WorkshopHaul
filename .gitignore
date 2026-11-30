@@ -35,3 +35,13 @@ Thumbs.db
 # 临时文件
 *.log
 *.tmp
+
+# 旧项目 (已废弃)
+steam-workshop-downloader/
+build-tools/
+dist/
+.trae-html-share-packages/
+.screenshots/
+appimagetool
+linuxdeploy
+linuxdeploy-plugin-gtk
