@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_selector/file_selector.dart';
 import '../services/steam_service.dart';
 import '../services/history_service.dart';
+import '../services/steamcmd_service.dart';
 import '../utils/theme.dart';
 
 class DownloadTab extends StatefulWidget {
@@ -39,6 +40,14 @@ class _DownloadTabState extends State<DownloadTab> {
   final List<String> _logs = [];
   String _downloadDir = '';
 
+  // Steam 登录状态（仅桌面端）
+  final _steamUserController = TextEditingController();
+  final _steamPassController = TextEditingController();
+  String _loggedInUser = '';
+  bool _loggingIn = false;
+
+  static bool get _isDesktop => Platform.isLinux || Platform.isWindows;
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +55,108 @@ class _DownloadTabState extends State<DownloadTab> {
     _appIdController = TextEditingController(text: widget.appId);
     _workshopIdController = TextEditingController(text: widget.workshopId);
     _initDownloadDir();
+    _initSteamAccount();
+
+    // 粘贴 URL 自动解析，无需点按钮
+    _urlController.addListener(() {
+      final text = _urlController.text.trim();
+      if (text.isEmpty) return;
+      final result = SteamService.parseWorkshopUrl(text);
+      if (result != null &&
+          result['workshop_id']!.isNotEmpty &&
+          result['workshop_id'] != _workshopIdController.text) {
+        setState(() {
+          if (result['app_id']!.isNotEmpty) {
+            _appIdController.text = result['app_id']!;
+          }
+          _workshopIdController.text = result['workshop_id']!;
+        });
+        _addLog('✅ 已自动解析: WorkshopID=${result['workshop_id']}');
+      }
+    });
+  }
+
+  Future<void> _initSteamAccount() async {
+    if (!_isDesktop) return;
+    final prefs = await SharedPreferences.getInstance();
+    _steamUserController.text = prefs.getString('steam_username') ?? '';
+    _steamPassController.text = prefs.getString('steam_password') ?? '';
+    if (mounted) setState(() {});
+  }
+
+  /// 弹出 Steam Guard 验证码输入框
+  Future<String> _askGuardCode() async {
+    final controller = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Steam Guard 验证'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('请输入邮箱或手机令牌收到的验证码',
+                style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(hintText: '验证码'),
+            ),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    return code ?? '';
+  }
+
+  Future<void> _steamLogin() async {
+    final user = _steamUserController.text.trim();
+    final pass = _steamPassController.text;
+    if (user.isEmpty || pass.isEmpty) {
+      _addLog('❌ 请填写 Steam 用户名和密码');
+      return;
+    }
+    setState(() => _loggingIn = true);
+    _addLog('🔐 正在登录 Steam...');
+    try {
+      final ok = await SteamCmdService.login(
+        user,
+        pass,
+        onLog: _addLog,
+        onGuard: _askGuardCode,
+      );
+      if (ok) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('steam_username', user);
+        await prefs.setString('steam_password', pass);
+        setState(() => _loggedInUser = user);
+        _addLog('✅ 登录成功，凭据已缓存（仅本机）');
+      } else {
+        _addLog('❌ 登录失败，请检查用户名/密码/验证码');
+      }
+    } catch (e) {
+      _addLog('❌ $e');
+    } finally {
+      if (mounted) setState(() => _loggingIn = false);
+    }
+  }
+
+  Future<void> _steamLogout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('steam_username');
+    await prefs.remove('steam_password');
+    _steamUserController.clear();
+    _steamPassController.clear();
+    setState(() => _loggedInUser = '');
+    _addLog('已注销并清除本机凭据');
   }
 
   Future<String> _defaultDownloadDir() async {
@@ -186,6 +297,12 @@ class _DownloadTabState extends State<DownloadTab> {
   }
 
   Future<void> _startDownload() async {
+    // 如果直接粘贴了 URL 没点解析，这里兜底自动解析
+    if (_workshopIdController.text.trim().isEmpty &&
+        _urlController.text.trim().isNotEmpty) {
+      _parseUrl();
+    }
+
     final appId = _appIdController.text.trim();
     final workshopId = _workshopIdController.text.trim();
 
@@ -208,82 +325,119 @@ class _DownloadTabState extends State<DownloadTab> {
       final item = await widget.steamService.getWorkshopItemDetails(workshopId);
       if (item == null) throw Exception('无法获取物品信息');
 
+      // AppID 自动回填（链接里只有 WorkshopID 时）
+      final realAppId = appId.isEmpty ? item.appId : appId;
+      if (appId.isEmpty && item.appId.isNotEmpty) {
+        _appIdController.text = item.appId;
+      }
+
       _addLog('📦 物品: ${item.title}');
       _addLog('📊 大小: ${SteamService.formatSize(item.fileSize)}');
 
       setState(() => _statusText = '准备下载...');
 
-      // 检查下载链接
-      if (item.fileUrl == null || item.fileUrl!.isEmpty) {
-        _addLog('❌ 该物品没有直接下载链接');
-        _addLog('可能原因: 需要登录 / 物品私有 / 作者未开放下载');
-        throw Exception('没有可用的下载链接');
-      }
-
-      _addLog('🔗 下载链接已获取');
-      setState(() => _statusText = '下载中...');
-
-      // 准备保存目录：下载目录/游戏名/
+      // 文件保存位置（两种下载方式共用）
       if (_downloadDir.isEmpty) await _initDownloadDir();
-      final rawFolder = widget.gameName.isNotEmpty
-          ? widget.gameName
-          : (appId.isEmpty ? item.appId : appId);
+      final rawFolder = widget.gameName.isNotEmpty ? widget.gameName : realAppId;
       final folder = rawFolder.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
       final gameDir = Directory('$_downloadDir/${folder.isEmpty ? 'Unknown' : folder}');
-      await gameDir.create(recursive: true);
-
-      // 文件名：WorkshopID_标题.扩展名
       final safeTitle = item.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
-      final urlPath = Uri.parse(item.fileUrl!).path;
-      final extMatch = RegExp(r'\.[A-Za-z0-9]{1,5}$').firstMatch(urlPath);
-      final ext = extMatch?.group(0) ?? '';
-      final file = File('${gameDir.path}/${workshopId}_$safeTitle$ext');
+      String savedPath;
 
-      // 流式下载写入文件
-      final client = http.Client();
-      try {
-        final response = await client.send(http.Request('GET', Uri.parse(item.fileUrl!)));
-        if (response.statusCode != 200) {
-          throw Exception('下载失败: HTTP ${response.statusCode}');
+      // 无公开下载链接 → 走 SteamCMD（支持登录）
+      if (item.fileUrl == null || item.fileUrl!.isEmpty) {
+        if (!_isDesktop) {
+          _addLog('❌ 该物品需要 Steam 账号登录才能下载');
+          _addLog('Android 暂不支持登录下载，请使用 Windows/Linux 版');
+          throw Exception('需要登录下载');
         }
-        final total = response.contentLength ?? item.fileSize;
-        var received = 0;
-        var lastPercent = -1;
-        final sink = file.openWrite();
+        if (realAppId.isEmpty) throw Exception('无法确定 AppID，请搜索游戏填入');
+
+        final prefs = await SharedPreferences.getInstance();
+        final user = prefs.getString('steam_username');
+        final pass = prefs.getString('steam_password');
+        _addLog(user != null && user.isNotEmpty
+            ? '🔐 无公开链接，使用 Steam 账号 ($user) 下载...'
+            : '🔐 无公开链接，尝试 SteamCMD 匿名下载（失败请先登录）...');
+
+        final itemDir = await SteamCmdService.downloadItem(
+          appId: realAppId,
+          workshopId: workshopId,
+          username: user?.isNotEmpty == true ? user : null,
+          password: pass,
+          onLog: _addLog,
+          onGuard: _askGuardCode,
+        );
+        if (itemDir == null) {
+          _addLog('❌ SteamCMD 下载失败，若未登录请先在下方登录 Steam');
+          throw Exception('SteamCMD 下载失败');
+        }
+
+        final targetDir = Directory('${gameDir.path}/${workshopId}_$safeTitle');
+        setState(() => _statusText = '移动文件...');
+        await SteamCmdService.copyDirectory(itemDir, targetDir);
+        savedPath = targetDir.path;
+        _addLog('💾 已保存: $savedPath');
+        setState(() => _progress = 1.0);
+      } else {
+        _addLog('🔗 下载链接已获取');
+        setState(() => _statusText = '下载中...');
+
+        await gameDir.create(recursive: true);
+
+        // 文件名：WorkshopID_标题.扩展名
+        final urlPath = Uri.parse(item.fileUrl!).path;
+        final extMatch = RegExp(r'\.[A-Za-z0-9]{1,5}$').firstMatch(urlPath);
+        final ext = extMatch?.group(0) ?? '';
+        final file = File('${gameDir.path}/${workshopId}_$safeTitle$ext');
+
+        // 流式下载写入文件
+        final client = http.Client();
         try {
-          await for (final chunk in response.stream) {
-            sink.add(chunk);
-            received += chunk.length;
-            if (total > 0) {
-              final percent = (received * 100 ~/ total);
-              if (percent != lastPercent && mounted) {
-                lastPercent = percent;
-                setState(() {
-                  _progress = received / total;
-                  _statusText = '下载中 $percent% (${SteamService.formatSize(received)}/${SteamService.formatSize(total)})';
-                });
+          final response = await client.send(http.Request('GET', Uri.parse(item.fileUrl!)));
+          if (response.statusCode != 200) {
+            throw Exception('下载失败: HTTP ${response.statusCode}');
+          }
+          final total = response.contentLength ?? item.fileSize;
+          var received = 0;
+          var lastPercent = -1;
+          final sink = file.openWrite();
+          try {
+            await for (final chunk in response.stream) {
+              sink.add(chunk);
+              received += chunk.length;
+              if (total > 0) {
+                final percent = (received * 100 ~/ total);
+                if (percent != lastPercent && mounted) {
+                  lastPercent = percent;
+                  setState(() {
+                    _progress = received / total;
+                    _statusText = '下载中 $percent% (${SteamService.formatSize(received)}/${SteamService.formatSize(total)})';
+                  });
+                }
               }
             }
+            await sink.flush();
+          } finally {
+            await sink.close();
           }
-          await sink.flush();
+          _addLog('💾 已保存: ${file.path}');
+          savedPath = file.path;
         } finally {
-          await sink.close();
+          client.close();
         }
-        _addLog('💾 已保存: ${file.path}');
-      } finally {
-        client.close();
       }
 
       // 保存到历史记录
       await widget.historyService.add(HistoryItem(
-        appId: appId.isEmpty ? item.appId : appId,
+        appId: realAppId,
         workshopId: workshopId,
         itemName: item.title,
         gameName: widget.gameName,
         previewUrl: item.previewUrl,
         fileSize: item.fileSize,
         downloadedAt: DateTime.now().millisecondsSinceEpoch,
-        localPath: file.path,
+        localPath: savedPath,
       ));
 
       _addLog('✅ 下载完成!');
@@ -324,7 +478,7 @@ class _DownloadTabState extends State<DownloadTab> {
                   TextField(
                     controller: _urlController,
                     decoration: const InputDecoration(
-                      hintText: '粘贴完整创意工坊链接...',
+                      hintText: '粘贴创意工坊链接，自动解析...',
                       prefixIcon: Icon(Icons.link),
                     ),
                   ),
@@ -382,6 +536,76 @@ class _DownloadTabState extends State<DownloadTab> {
               ),
             ),
           ),
+
+          // Steam 登录（仅桌面端，用于需要账号的物品）
+          if (_isDesktop)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.account_circle, color: AppTheme.accentLight, size: 20),
+                        const SizedBox(width: 8),
+                        const Text('Steam 登录（可选）',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppTheme.accentLight)),
+                        const Spacer(),
+                        if (_loggedInUser.isNotEmpty)
+                          Text('已登录: $_loggedInUser',
+                              style: const TextStyle(fontSize: 12, color: Colors.greenAccent)),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text('需要账号的创意工坊物品通过 SteamCMD 下载，凭据仅保存在本机',
+                        style: TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _steamUserController,
+                            decoration: const InputDecoration(labelText: 'Steam 用户名'),
+                            enabled: !_loggingIn,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
+                            controller: _steamPassController,
+                            decoration: const InputDecoration(labelText: '密码'),
+                            obscureText: true,
+                            enabled: !_loggingIn,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          onPressed: _loggingIn ? null : _steamLogin,
+                          icon: _loggingIn
+                              ? const SizedBox(
+                                  width: 16, height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.login),
+                          label: Text(_loggingIn ? '登录中...' : '登录'),
+                        ),
+                        if (_loggedInUser.isNotEmpty ||
+                            _steamUserController.text.isNotEmpty)
+                          TextButton.icon(
+                            onPressed: _loggingIn ? null : _steamLogout,
+                            icon: const Icon(Icons.logout),
+                            label: const Text('注销'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
 
           // 下载目录
           Card(
@@ -473,6 +697,8 @@ class _DownloadTabState extends State<DownloadTab> {
     _urlController.dispose();
     _appIdController.dispose();
     _workshopIdController.dispose();
+    _steamUserController.dispose();
+    _steamPassController.dispose();
     super.dispose();
   }
 }
