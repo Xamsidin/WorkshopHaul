@@ -1,4 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:file_selector/file_selector.dart';
 import '../services/steam_service.dart';
 import '../services/history_service.dart';
 import '../utils/theme.dart';
@@ -32,6 +37,7 @@ class _DownloadTabState extends State<DownloadTab> {
   double _progress = 0;
   String _statusText = '';
   final List<String> _logs = [];
+  String _downloadDir = '';
 
   @override
   void initState() {
@@ -39,6 +45,109 @@ class _DownloadTabState extends State<DownloadTab> {
     _urlController = TextEditingController();
     _appIdController = TextEditingController(text: widget.appId);
     _workshopIdController = TextEditingController(text: widget.workshopId);
+    _initDownloadDir();
+  }
+
+  Future<String> _defaultDownloadDir() async {
+    if (Platform.isAndroid) {
+      final dir = await getExternalStorageDirectory();
+      if (dir != null) return '${dir.path}/WorkshopHaul';
+    } else {
+      final dir = await getDownloadsDirectory();
+      if (dir != null) return '${dir.path}/WorkshopHaul';
+    }
+    final dir = await getApplicationDocumentsDirectory();
+    return '${dir.path}/WorkshopHaul';
+  }
+
+  Future<void> _initDownloadDir() async {
+    final prefs = await SharedPreferences.getInstance();
+    var dir = prefs.getString('download_dir') ?? '';
+    if (dir.isEmpty) dir = await _defaultDownloadDir();
+    if (mounted) setState(() => _downloadDir = dir);
+  }
+
+  Future<void> _saveDownloadDir(String dir) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('download_dir', dir);
+    if (mounted) setState(() => _downloadDir = dir);
+    _addLog('📂 下载目录: $dir');
+  }
+
+  Future<void> _pickDownloadDir() async {
+    if (!Platform.isAndroid) {
+      // Windows / Linux: 系统目录选择器
+      final dir = await getDirectoryPath();
+      if (dir != null) await _saveDownloadDir(dir);
+      return;
+    }
+
+    // Android: 预设目录 + 手动输入
+    final presets = <MapEntry<String, String>>[];
+    final ext = await getExternalStorageDirectory();
+    if (ext != null) {
+      presets.add(MapEntry('应用外部存储（推荐）', '${ext.path}/WorkshopHaul'));
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    presets.add(MapEntry('应用文档目录', '${docs.path}/WorkshopHaul'));
+
+    if (!mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择下载目录'),
+        children: [
+          ...presets.map((p) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, p.value),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p.key, style: const TextStyle(fontSize: 15)),
+                    Text(p.value,
+                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              )),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, '__manual__'),
+            child: const Row(
+              children: [
+                Icon(Icons.edit, size: 18, color: AppTheme.accentLight),
+                SizedBox(width: 8),
+                Text('手动输入路径', style: TextStyle(color: AppTheme.accentLight)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (choice == null) return;
+    if (choice == '__manual__') {
+      if (!mounted) return;
+      final controller = TextEditingController(text: _downloadDir);
+      final input = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('输入下载目录'),
+          content: TextField(
+            controller: controller,
+            decoration: const InputDecoration(hintText: '/storage/emulated/0/...'),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+                child: const Text('确定')),
+          ],
+        ),
+      );
+      if (input != null && input.isNotEmpty) await _saveDownloadDir(input);
+    } else {
+      await _saveDownloadDir(choice);
+    }
   }
 
   @override
@@ -114,8 +223,58 @@ class _DownloadTabState extends State<DownloadTab> {
       _addLog('🔗 下载链接已获取');
       setState(() => _statusText = '下载中...');
 
-      // TODO: 实现文件下载 (需要平台特定代码)
-      // 这里先保存到历史记录
+      // 准备保存目录：下载目录/游戏名/
+      if (_downloadDir.isEmpty) await _initDownloadDir();
+      final rawFolder = widget.gameName.isNotEmpty
+          ? widget.gameName
+          : (appId.isEmpty ? item.appId : appId);
+      final folder = rawFolder.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+      final gameDir = Directory('$_downloadDir/${folder.isEmpty ? 'Unknown' : folder}');
+      await gameDir.create(recursive: true);
+
+      // 文件名：WorkshopID_标题.扩展名
+      final safeTitle = item.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+      final urlPath = Uri.parse(item.fileUrl!).path;
+      final extMatch = RegExp(r'\.[A-Za-z0-9]{1,5}$').firstMatch(urlPath);
+      final ext = extMatch?.group(0) ?? '';
+      final file = File('${gameDir.path}/${workshopId}_$safeTitle$ext');
+
+      // 流式下载写入文件
+      final client = http.Client();
+      try {
+        final response = await client.send(http.Request('GET', Uri.parse(item.fileUrl!)));
+        if (response.statusCode != 200) {
+          throw Exception('下载失败: HTTP ${response.statusCode}');
+        }
+        final total = response.contentLength ?? item.fileSize;
+        var received = 0;
+        var lastPercent = -1;
+        final sink = file.openWrite();
+        try {
+          await for (final chunk in response.stream) {
+            sink.add(chunk);
+            received += chunk.length;
+            if (total > 0) {
+              final percent = (received * 100 ~/ total);
+              if (percent != lastPercent && mounted) {
+                lastPercent = percent;
+                setState(() {
+                  _progress = received / total;
+                  _statusText = '下载中 $percent% (${SteamService.formatSize(received)}/${SteamService.formatSize(total)})';
+                });
+              }
+            }
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        _addLog('💾 已保存: ${file.path}');
+      } finally {
+        client.close();
+      }
+
+      // 保存到历史记录
       await widget.historyService.add(HistoryItem(
         appId: appId.isEmpty ? item.appId : appId,
         workshopId: workshopId,
@@ -124,6 +283,7 @@ class _DownloadTabState extends State<DownloadTab> {
         previewUrl: item.previewUrl,
         fileSize: item.fileSize,
         downloadedAt: DateTime.now().millisecondsSinceEpoch,
+        localPath: file.path,
       ));
 
       _addLog('✅ 下载完成!');
@@ -219,6 +379,24 @@ class _DownloadTabState extends State<DownloadTab> {
                       child: Text('游戏: ${widget.gameName}', style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
                     ),
                 ],
+              ),
+            ),
+          ),
+
+          // 下载目录
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.folder_open, color: AppTheme.accentLight),
+              title: const Text('下载目录', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                _downloadDir.isEmpty ? '加载中...' : _downloadDir,
+                style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: TextButton(
+                onPressed: _downloading ? null : _pickDownloadDir,
+                child: const Text('更改'),
               ),
             ),
           ),

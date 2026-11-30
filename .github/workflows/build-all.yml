@@ -42,6 +42,7 @@ jobs:
 
           printf '[Desktop Entry]\nType=Application\nName=WorkshopHaul\nComment=Steam Workshop Downloader\nExec=workshop_haul\nIcon=workshophaul\nCategories=Network;Game;\n' > AppDir/workshophaul.desktop
           cp assets/icons/icon_256.png AppDir/workshophaul.png
+          cp assets/icons/icon_256.png AppDir/.DirIcon
 
           wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
