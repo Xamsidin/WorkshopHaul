@@ -17,11 +17,13 @@
 
 | 平台 | 文件 | 使用方法 |
 |------|------|----------|
-| Windows | `WorkshopHaul-x86_64-Windows.zip` | 解压后运行 `workshop_haul.exe`（Win10/11 64位） |
+| Windows | `WorkshopHaul-x86_64-Windows-Setup.exe` | 双击安装（Win10/11 64 位），自动创建快捷方式 |
 | Linux | `WorkshopHaul-x86_64-Linux.AppImage` | `chmod +x` 后双击运行 |
 | Android | `WorkshopHaul-arm64-v8a-Android.apk` | 传到手机安装，需允许"未知来源"（Android 5.0+） |
 
 Android 架构选择：现代手机用 `arm64-v8a`，老设备用 `armeabi-v7a`，模拟器用 `x86_64`。
+
+> 桌面端只有 64 位（x86_64）：Flutter 官方不提供 32 位 Windows / Linux 桌面构建，因此无法出 x86 版本。
 
 ## 🚀 使用说明
 
@@ -83,9 +85,13 @@ workshop_haul/
 ## ⚠️ 注意事项
 
 - 需要能访问 Steam API，国内用户可能需要代理
-- 部分物品需要 Steam 账号登录才能下载，私人物品无法下载
+- 部分物品需要 Steam 账号登录才能下载（桌面端支持登录，手机端仅支持公开物品），私人物品无法下载
 - 下载的文件是 Steam 原始格式（.vpk/.zip 等），手机上下载后一般需传到电脑使用
 - 大文件（>500MB）移动端可能下载失败
+
+## ⚖️ 免责声明
+
+本工具仅供个人学习与备份已购内容使用。通过本工具下载的内容版权归原作者及 Valve 所有，请勿用于二次分发或商业用途。使用者应自行遵守 Steam 订阅者协议及当地法律法规，因使用本工具产生的任何后果由使用者自行承担。本项目与 Valve 无任何关联。
 
 ## 🐛 问题反馈
 

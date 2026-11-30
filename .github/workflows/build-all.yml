@@ -47,8 +47,8 @@ jobs:
           wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
 
-          # GitHub 容器没有 FUSE，必须解压运行，不能直接执行 AppImage
-          ./appimagetool-x86_64.AppImage --appimage-extract
+          # GitHub 容器没有 FUSE，解压后运行
+          ./appimagetool-x86_64.AppImage --appimage-extract > /dev/null
           ARCH=x86_64 ./squashfs-root/AppRun AppDir WorkshopHaul-x86_64-Linux.AppImage
       - name: Upload Linux Artifact
         uses: actions/upload-artifact@v4
@@ -72,22 +72,34 @@ jobs:
           flutter pub get
           flutter build windows --release *> build.log
           if ($LASTEXITCODE -ne 0) {
-            # 把错误日志写入公开 annotation，不登录也能看到
             $tail = (Get-Content build.log -Tail 50) -join '%0A'
             echo "::error::$tail"
             exit 1
           }
-      - name: Package Windows ZIP
+      - name: Create Windows Installer
         working-directory: workshop_haul
         shell: pwsh
         run: |
-          cd build/windows/x64/runner/Release
-          Compress-Archive -Path * -DestinationPath ../../../../../WorkshopHaul-x86_64-Windows.zip -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            echo "::error::Inno Setup 未找到，无法生成安装包"
+            exit 1
+          }
+          & $iscc installer.iss *> iscc.log
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "WorkshopHaul-x86_64-Windows-Setup.exe")) {
+            $tail = (Get-Content iscc.log -Tail 40) -join '%0A'
+            echo "::error::安装包生成失败: $tail"
+            exit 1
+          }
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-build
-          path: workshop_haul/WorkshopHaul-x86_64-Windows.zip
+          path: workshop_haul/WorkshopHaul-x86_64-Windows-Setup.exe
 
   build-android:
     runs-on: ubuntu-latest
@@ -119,45 +131,45 @@ jobs:
           name: android-build
           path: workshop_haul/build/app/outputs/flutter-apk/WorkshopHaul-*-Android.apk
 
-  create-release:
+  # 只维护一个 latest Release：每次构建删掉旧的再重建，不会堆一堆版本
+  publish-release:
     needs: [build-linux, build-windows, build-android]
+    if: needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-android.result == 'success'
     runs-on: ubuntu-latest
-    if: always()
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      - name: Get version
-        id: version
-        run: echo "version=v1.0.0-$(date +%Y%m%d)-${GITHUB_SHA:0:7}" >> $GITHUB_OUTPUT
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ steps.version.outputs.version }}
-          name: WorkshopHaul ${{ steps.version.outputs.version }}
-          body: |
-            ## WorkshopHaul 跨平台下载器
-
-            ### 下载说明
-            - **Windows**: `WorkshopHaul-x86_64-Windows.zip`，解压后运行 `workshop_haul.exe`
-            - **Linux**: `WorkshopHaul-x86_64-Linux.AppImage`，添加执行权限后运行
-            - **Android**: 大多数手机选 `WorkshopHaul-arm64-v8a-Android.apk`
-
-            ### Android 架构
-            - `arm64-v8a`: 现代手机（推荐）
-            - `armeabi-v7a`: 老旧手机
-            - `x86_64`: 模拟器
-
-            ---
-            Commit: ${{ github.sha }}
-          files: |
-            artifacts/**/*
-          draft: false
-          prerelease: false
+      - name: Publish single latest release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          files=$(find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' -o -name '*.apk' \) | sort | tr '\n' ' ')
+          echo "发布文件: $files"
+          if [ -z "$files" ]; then echo "没有产物，跳过"; exit 0; fi
+
+          cat > notes.md <<'EOF'
+          ## 下载说明
+
+          | 平台 | 文件 | 使用方法 |
+          |------|------|----------|
+          | Windows | `WorkshopHaul-x86_64-Windows-Setup.exe` | 双击安装，支持 Win10/11 64 位 |
+          | Linux | `WorkshopHaul-x86_64-Linux.AppImage` | `chmod +x` 后双击运行 |
+          | Android | `WorkshopHaul-arm64-v8a-Android.apk` | 现代手机用这个；老设备用 `armeabi-v7a`；模拟器用 `x86_64` |
+
+          ## 免责声明
+
+          本工具仅供个人学习与备份已购内容使用。下载内容版权归原作者及 Valve 所有，请勿用于二次分发或商业用途。使用者应自行遵守 Steam 订阅者协议及当地法律法规，因使用本工具产生的任何后果由使用者自行承担。
+
+          > 32 位 Windows / Linux 不支持：Flutter 官方未提供 32 位桌面构建，桌面版仅提供 x86_64。
+          EOF
+
+          # 删掉旧的 latest Release（连同 tag），保证列表里只有一个
+          gh release delete latest --yes --cleanup-tag > /dev/null 2>&1 || true
+          gh release create latest $files \
+            --title "WorkshopHaul 最新版" \
+            --notes-file notes.md \
+            --latest
