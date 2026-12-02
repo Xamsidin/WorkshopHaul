@@ -359,7 +359,7 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
       try {
         final c = WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(const Color(0xFF1B2838))
+          // 不设背景色，让页面自己渲染（避免遮挡）
           ..setNavigationDelegate(NavigationDelegate(
             onPageStarted: (url) {
               debugPrint('[WebView] pageStarted: $url');
@@ -368,20 +368,17 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
             onPageFinished: (url) {
               debugPrint('[WebView] pageFinished: $url');
               if (mounted) setState(() => _mobileLoading = false);
+              // 页面加载完后检查是否空白，空白则刷新
+              _checkAndRecoverBlank();
             },
             onWebResourceError: (error) {
               debugPrint('[WebView] resourceError: ${error.description} (${error.errorCode}) url=${error.url}');
             },
             onNavigationRequest: (req) {
               debugPrint('[WebView] navRequest: ${req.url}');
-              if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
-                return NavigationDecision.navigate;
-              }
-              // steam:// steammobile:// 等协议用系统打开（如果没装对应 App 就忽略）
-              if (req.url.startsWith('steam://') || req.url.startsWith('steammobile://')) {
-                launchUrl(Uri.parse(req.url)).catchError((_) => false);
-              }
-              return NavigationDecision.prevent;
+              // 全部放行 http(s)，其他协议也放行让 WebView 自己处理
+              // 拦截可能导致当前页面被清空
+              return NavigationDecision.navigate;
             },
           ))
           ..loadRequest(Uri.parse(_loginUrl));
@@ -397,6 +394,28 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
     // 关掉桌面端窗口
     _desktopWindow?.close();
     super.dispose();
+  }
+
+  /// 检测页面是否空白，空白则自动刷新恢复
+  Future<void> _checkAndRecoverBlank() async {
+    final c = _mobileController;
+    if (c == null || !mounted) return;
+    // 等 2 秒让 JS 执行完
+    await Future.delayed(const Duration(seconds: 2));
+    if (!mounted) return;
+    try {
+      final result = await c.runJavaScriptReturningResult(
+        'document.body ? document.body.innerText.trim().length : 0'
+      );
+      final textLen = int.tryParse(result.toString()) ?? 0;
+      debugPrint('[WebView] body text length: $textLen');
+      if (textLen < 10 && mounted) {
+        debugPrint('[WebView] blank page detected, reloading...');
+        await c.reload();
+      }
+    } catch (e) {
+      debugPrint('[WebView] blank check failed: $e');
+    }
   }
 
   Future<void> _completeLogin() async {
