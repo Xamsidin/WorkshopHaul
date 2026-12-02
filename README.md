@@ -6,6 +6,8 @@
 
 免 Steam 客户端的创意工坊下载器，Windows / Linux / Android 三平台通用。
 
+[English README](README_EN.md)
+
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-blue)]()
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)

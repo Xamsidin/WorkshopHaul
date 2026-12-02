@@ -290,9 +290,8 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 }
 
-/// 全屏 WebView 登录 Steam — 简洁版。
-/// 内嵌 WebView + 顶部 AppBar + 底部一个主按钮。
-/// 右上角菜单提供：刷新、浏览器打开、手动 Cookie 兜底。
+/// 全屏 WebView 登录 Steam — 带崩溃防护。
+/// WebView 原生层初始化失败时，自动 fallback 到外部浏览器 + 手动 Cookie。
 class _SteamLoginPage extends StatefulWidget {
   final Future<void> Function(String username, String cookie) onSuccess;
   const _SteamLoginPage({required this.onSuccess});
@@ -302,44 +301,61 @@ class _SteamLoginPage extends StatefulWidget {
 }
 
 class _SteamLoginPageState extends State<_SteamLoginPage> {
-  late WebViewController _controller;
+  WebViewController? _controller;
   bool _loading = true;
   bool _saving = false;
+  String? _initError;
 
   @override
   void initState() {
     super.initState();
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      // 不硬设 UserAgent，让各平台 WebView 用自己的默认 UA
-      // Android → 移动 Chrome UA → Steam 显示移动版登录
-      // Windows/Linux → 桌面 Chrome UA → Steam 显示桌面版登录
-      ..setBackgroundColor(const Color(0xFF1B2838))
-      ..setNavigationDelegate(NavigationDelegate(
-        onPageStarted: (_) => setState(() => _loading = true),
-        onPageFinished: (_) {
-          if (mounted) setState(() => _loading = false);
-        },
-        onWebResourceError: (error) {
-          debugPrint('WebView error: ${error.description} (${error.errorCode})');
-        },
-        // 只拦非 http(s) 协议（mailto、tel、steam:// 等）
-        // Steam 登录流程中会跳多个域（login.steampowered.com、store.steampowered.com 等），
-        // Cloudflare 验证、SteamGuard 2FA 也不能拦
-        onNavigationRequest: (req) {
-          if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
-            return NavigationDecision.navigate;
-          }
-          return NavigationDecision.prevent;
-        },
-      ))
-      ..loadRequest(Uri.parse('https://store.steampowered.com/login/?redir=%2F'));
+    _tryInitWebView();
+  }
+
+  Future<void> _tryInitWebView() async {
+    try {
+      final c = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(const Color(0xFF1B2838))
+        ..setNavigationDelegate(NavigationDelegate(
+          onPageStarted: (_) { if (mounted) setState(() => _loading = true); },
+          onPageFinished: (_) { if (mounted) setState(() => _loading = false); },
+          onWebResourceError: (error) {
+            debugPrint('[WebView] resource error: ${error.description} (${error.errorCode})');
+          },
+          onNavigationRequest: (req) {
+            if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+        ))
+        ..loadRequest(Uri.parse('https://store.steampowered.com/login/?redir=%2F'));
+      // 触发一次操作确认原生层真的起来了
+      await c.getUserAgent();
+      if (mounted) setState(() => _controller = c);
+    } catch (e, st) {
+      debugPrint('[WebView] init FAILED: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _initError = e.toString();
+          _loading = false;
+        });
+      }
+    }
   }
 
   Future<void> _completeLogin() async {
+    final c = _controller;
+    if (c == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('WebView 未就绪，请用"手动输入 Cookie"登录')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
-      final result = await _controller.runJavaScriptReturningResult('document.cookie');
+      final result = await c.runJavaScriptReturningResult('document.cookie');
       final cookie = result.toString().replaceAll('"', '').trim();
       if (cookie.isEmpty || !cookie.contains('sessionid')) {
         if (!mounted) return;
@@ -351,7 +367,7 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
       }
       String username = 'Steam User';
       try {
-        final u = await _controller.runJavaScriptReturningResult('''
+        final u = await c.runJavaScriptReturningResult('''
           (() => {
             for (const s of ['.account_name', '.pulldown_user_name', '.user_name']) {
               const el = document.querySelector(s);
@@ -403,13 +419,40 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 全局防护：WebView 原生层崩溃时不要让整个 app 崩掉
+    ErrorWidget.builder = (details) {
+      return Container(
+        color: AppTheme.bgPrimary,
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.error_outline, size: 64, color: Colors.orange),
+          const SizedBox(height: 16),
+          const Text('WebView 崩溃了', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(details.exceptionAsString(), style: const TextStyle(fontSize: 12, color: AppTheme.textMuted), maxLines: 3, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.arrow_back),
+            label: const Text('返回'),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () => launchUrl(Uri.parse('https://store.steampowered.com/login')),
+            icon: const Icon(Icons.open_in_browser),
+            label: const Text('外部浏览器打开'),
+          ),
+        ]),
+      );
+    };
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Steam 登录'),
         actions: [
           PopupMenuButton<String>(
             onSelected: (v) {
-              if (v == 'refresh') _controller.reload();
+              if (v == 'refresh') _controller?.reload();
               else if (v == 'browser') launchUrl(Uri.parse('https://store.steampowered.com/login'));
               else if (v == 'manual') _manualCookie();
             },
@@ -421,36 +464,97 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
           ),
         ],
       ),
-      body: Column(children: [
-        Expanded(child: Stack(children: [
-          WebViewWidget(controller: _controller),
-          if (_loading) const Center(child: CircularProgressIndicator()),
-        ])),
-        SafeArea(
-          top: false,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-            decoration: const BoxDecoration(
-              color: AppTheme.bgSecondary,
-              border: Border(top: BorderSide(color: AppTheme.bgTertiary, width: 0.5)),
+      body: _initError != null
+          ? _buildFallback()
+          : (_controller == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(children: [
+                  Expanded(child: Stack(children: [
+                    WebViewWidget(controller: _controller!),
+                    if (_loading) const Center(child: CircularProgressIndicator()),
+                  ])),
+                  SafeArea(
+                    top: false,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                      decoration: const BoxDecoration(
+                        color: AppTheme.bgSecondary,
+                        border: Border(top: BorderSide(color: AppTheme.bgTertiary, width: 0.5)),
+                      ),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton.icon(
+                          onPressed: _saving ? null : _completeLogin,
+                          icon: _saving
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.check, size: 20),
+                          label: Text(_saving ? '正在保存...' : '我已登录完成',
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.accent,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ])),
+    );
+  }
+
+  /// WebView 初始化失败时显示的 fallback 界面
+  Widget _buildFallback() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.cloud_off, size: 64, color: AppTheme.textMuted),
+          const SizedBox(height: 16),
+          const Text('内嵌浏览器启动失败', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          const Text('可能是系统缺少 WebView 组件（Android System WebView / WebView2 / WebKitGTK）',
+              style: TextStyle(fontSize: 12, color: AppTheme.textMuted), textAlign: TextAlign.center),
+          if (_initError != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(6)),
+              child: Text(_initError!, style: const TextStyle(fontSize: 11, color: Colors.redAccent), maxLines: 3, overflow: TextOverflow.ellipsis),
             ),
-            child: SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: _saving ? null : _completeLogin,
-                icon: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.check, size: 20),
-                label: Text(_saving ? '正在保存...' : '我已登录完成', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.accent,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
+          ],
+          const SizedBox(height: 24),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              onPressed: () => launchUrl(Uri.parse('https://store.steampowered.com/login')),
+              icon: const Icon(Icons.open_in_browser),
+              label: const Text('用外部浏览器登录', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.accent,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
           ),
-        ),
-      ]),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: OutlinedButton.icon(
+              onPressed: _manualCookie,
+              icon: const Icon(Icons.edit_note),
+              label: const Text('手动输入 Cookie'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.textSecondary,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+        ]),
+      ),
     );
   }
 }
