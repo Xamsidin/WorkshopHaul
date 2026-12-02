@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'services/account_service.dart';
 import 'screens/home_screen.dart';
 import 'utils/theme.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AccountService().init();
   runApp(const WorkshopHaulApp());
 }
 

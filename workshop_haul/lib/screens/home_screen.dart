@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/account_service.dart';
 import '../services/steam_service.dart';
 import '../services/history_service.dart';
 import '../utils/theme.dart';
@@ -16,10 +17,10 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _currentIndex = 0;
 
+  final AccountService _accountService = AccountService();
   final SteamService _steamService = SteamService();
   final HistoryService _historyService = HistoryService();
 
-  // 共享状态
   String _selectedAppId = '';
   String _selectedGameName = '';
   String _workshopId = '';
@@ -37,11 +38,13 @@ class _HomeScreenState extends State<HomeScreen> {
       DownloadTab(
         steamService: _steamService,
         historyService: _historyService,
+        accountService: _accountService,
         appId: _selectedAppId,
         gameName: _selectedGameName,
         workshopId: _workshopId,
       ),
       HistoryTab(
+        accountService: _accountService,
         historyService: _historyService,
         onRedownload: _onRedownload,
       ),
@@ -52,10 +55,11 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _selectedAppId = appId;
       _selectedGameName = gameName;
-      _currentIndex = 1; // 切换到下载 Tab
+      _currentIndex = 1;
       _tabs[1] = DownloadTab(
         steamService: _steamService,
         historyService: _historyService,
+        accountService: _accountService,
         appId: appId,
         gameName: gameName,
         workshopId: _workshopId,
@@ -71,6 +75,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _tabs[1] = DownloadTab(
         steamService: _steamService,
         historyService: _historyService,
+        accountService: _accountService,
         appId: appId,
         gameName: _selectedGameName,
         workshopId: workshopId,
@@ -99,6 +104,30 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        actions: [
+          if (_accountService.isLoggedIn)
+            Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.check_circle, size: 14, color: Colors.greenAccent),
+                      const SizedBox(width: 5),
+                      Text(_accountService.loggedUser,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
       body: IndexedStack(
         index: _currentIndex,
@@ -115,18 +144,9 @@ class _HomeScreenState extends State<HomeScreen> {
         type: BottomNavigationBarType.fixed,
         elevation: 8,
         items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.search),
-            label: '搜游戏',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.download),
-            label: '下载',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.history),
-            label: '历史',
-          ),
+          BottomNavigationBarItem(icon: Icon(Icons.search), label: '搜游戏'),
+          BottomNavigationBarItem(icon: Icon(Icons.download), label: '下载'),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: '我'),
         ],
       ),
     );

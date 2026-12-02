@@ -1,14 +1,22 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import '../services/account_service.dart';
 import '../services/history_service.dart';
 import '../utils/theme.dart';
 
 class HistoryTab extends StatefulWidget {
+  final AccountService accountService;
   final HistoryService historyService;
   final Function(String appId, String workshopId) onRedownload;
 
   const HistoryTab({
     super.key,
+    required this.accountService,
     required this.historyService,
     required this.onRedownload,
   });
@@ -18,228 +26,530 @@ class HistoryTab extends StatefulWidget {
 }
 
 class _HistoryTabState extends State<HistoryTab> {
-  List<HistoryItem> _items = [];
-  bool _loading = true;
+  bool _checkingUpdate = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _loadHistory();
+  /// 弹出内嵌 WebView 登录 Steam（三端统一）
+  Future<void> _showLogin() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => _SteamLoginPage(
+          onSuccess: (username, cookie) async {
+            await widget.accountService.saveLogin(
+              username: username,
+              cookie: cookie,
+            );
+            if (mounted) {
+              Navigator.pop(ctx);
+              setState(() {});
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('✅ 欢迎 $username')),
+              );
+            }
+          },
+        ),
+      ),
+    );
   }
 
-  Future<void> _loadHistory() async {
-    setState(() => _loading = true);
-    final items = await widget.historyService.getAll();
-    setState(() {
-      _items = items;
-      _loading = false;
-    });
+  Future<void> _checkUpdate() async {
+    setState(() => _checkingUpdate = true);
+    try {
+      final resp = await http.get(
+        Uri.parse(AccountService.checkUpdateUrl),
+        headers: {'User-Agent': 'WorkshopHaul-${AccountService.version}'},
+      ).timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) throw Exception('HTTP ${resp.statusCode}');
+      final data = jsonDecode(resp.body);
+      final latest = (data['tag_name'] ?? '').toString();
+      final body = (data['body'] ?? '').toString();
+      final url = (data['html_url'] ?? '').toString();
+      if (!mounted) return;
+
+      if (latest.isEmpty || latest == 'v${AccountService.version}') {
+        showDialog(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: const Text('已是最新版本'),
+            content: Text('当前版本 v${AccountService.version}'),
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('确定'))],
+          ),
+        );
+      } else {
+        showDialog(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: Text('有新版本 $latest'),
+            content: SingleChildScrollView(child: Text(body.isEmpty ? '点下方链接查看更新内容' : body)),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+              ElevatedButton.icon(
+                onPressed: () { if (url.isNotEmpty) launchUrl(Uri.parse(url)); },
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('去下载'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('检查更新失败: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
   }
 
-  Future<void> _removeItem(String workshopId) async {
+  Future<void> _logout() async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('确认删除'),
-        content: const Text('确定删除这条记录？'),
+      builder: (c) => AlertDialog(
+        title: const Text('确认退出'), content: const Text('确定要退出 Steam 登录吗？'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('退出'), style: TextButton.styleFrom(foregroundColor: AppTheme.error)),
         ],
       ),
     );
-
     if (confirm == true) {
-      await widget.historyService.remove(workshopId);
-      _loadHistory();
+      await widget.accountService.logout();
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已退出登录')));
+      }
     }
+  }
+
+  Future<void> _showAbout() async {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(children: [
+          Image.asset('assets/icons/app_icon.png', width: 32, height: 32),
+          const SizedBox(width: 10),
+          const Text('关于 WorkshopHaul'),
+        ]),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Center(child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(color: AppTheme.accent.withOpacity(0.2), borderRadius: BorderRadius.circular(12)),
+              child: Text('v${AccountService.version}',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppTheme.accentLight)),
+            )),
+            const SizedBox(height: 14),
+            _aboutRow(Icons.system_update, '检查更新', () { Navigator.pop(ctx); _checkUpdate(); }),
+            _aboutRow(Icons.code, 'GitHub 项目', () { launchUrl(Uri.parse(AccountService.repo)); }),
+            _aboutRow(Icons.bug_report, '反馈问题', () { launchUrl(Uri.parse('${AccountService.repo}/issues')); }),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.orange.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.withOpacity(0.3)),
+              ),
+              child: const Text(
+                '本应用完全由 AI 自动生成。',
+                style: TextStyle(fontSize: 11, color: Colors.orange),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text('MIT License', style: TextStyle(fontSize: 11, color: AppTheme.textMuted), textAlign: TextAlign.center),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
+      ),
+    );
+  }
+
+  Widget _aboutRow(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        child: Row(children: [
+          Icon(icon, size: 20, color: AppTheme.accentLight),
+          const SizedBox(width: 12),
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
+          const Icon(Icons.chevron_right, color: AppTheme.textMuted, size: 18),
+        ]),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    if (_items.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.inbox, size: 64, color: AppTheme.textMuted),
-            const SizedBox(height: 16),
-            const Text('还没有下载记录 📭', style: TextStyle(color: AppTheme.textMuted)),
-            const SizedBox(height: 24),
-            ElevatedButton.icon(
-              onPressed: _loadHistory,
-              icon: const Icon(Icons.refresh),
-              label: const Text('刷新'),
-            ),
-          ],
-        ),
-      );
-    }
-
-    // 按游戏分组
-    final groups = <String, List<HistoryItem>>{};
-    for (final item in _items) {
-      final key = item.appId.isEmpty ? 'unknown' : item.appId;
-      groups.putIfAbsent(key, () => []).add(item);
-    }
-
-    return Column(
+    final acct = widget.accountService;
+    return ListView(
+      padding: const EdgeInsets.all(16),
       children: [
-        // 顶部统计栏
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        // ===== 登录卡片 =====
+        if (acct.isLoggedIn)
+          Card(
+            color: AppTheme.bgSecondary,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(children: [
+                CircleAvatar(radius: 28, backgroundColor: AppTheme.accent.withOpacity(0.2),
+                    child: const Icon(Icons.person, size: 28, color: AppTheme.accentLight)),
+                const SizedBox(width: 14),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('已登录 Steam', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                  const SizedBox(height: 4),
+                  Text(acct.loggedUser, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                ])),
+                OutlinedButton.icon(onPressed: _logout, icon: const Icon(Icons.logout, size: 18),
+                    label: const Text('退出'),
+                    style: OutlinedButton.styleFrom(foregroundColor: AppTheme.error, side: const BorderSide(color: AppTheme.error))),
+              ]),
+            ),
+          )
+        else
+          Card(
+            color: AppTheme.bgSecondary,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Row(children: [
+                  Icon(Icons.lock_open, color: AppTheme.accentLight), SizedBox(width: 8),
+                  Text('Steam 登录', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                ]),
+                const SizedBox(height: 6),
+                const Text('登录后可下载需要账号的创意工坊物品', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                const SizedBox(height: 14),
+                SizedBox(width: double.infinity, height: 46,
+                  child: ElevatedButton.icon(onPressed: _showLogin,
+                    icon: const Icon(Icons.login, size: 20),
+                    label: const Text('登录 Steam', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accent, foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))))),
+              ]),
+            ),
+          ),
+
+        const SizedBox(height: 12),
+
+        // ===== 已下载内容 =====
+        Card(
           color: AppTheme.bgSecondary,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '${groups.length} 个游戏 · ${_items.length} 个物品',
-                style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
-              ),
-              TextButton.icon(
-                onPressed: _loadHistory,
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('刷新'),
-              ),
-            ],
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => _DownloadedItemsPage(historyService: widget.historyService, onRedownload: widget.onRedownload),
+            )),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(children: [
+                Container(width: 44, height: 44,
+                  decoration: BoxDecoration(color: AppTheme.accent.withOpacity(0.2), borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.inventory_2, color: AppTheme.accentLight, size: 24)),
+                const SizedBox(width: 14),
+                const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('已下载内容', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  SizedBox(height: 3),
+                  Text('查看/管理下载历史', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                ])),
+                const Icon(Icons.chevron_right, color: AppTheme.textMuted),
+              ]),
+            ),
           ),
         ),
 
-        // 历史列表
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: groups.length,
-            itemBuilder: (context, index) {
-              final appId = groups.keys.elementAt(index);
-              final items = groups[appId]!;
-              final gameName = items.first.gameName.isEmpty
-                  ? 'AppID: $appId'
-                  : items.first.gameName;
+        const SizedBox(height: 12),
 
-              return Card(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 游戏标题
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: const BoxDecoration(
-                        color: AppTheme.bgTertiary,
-                        borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.videogame_asset, size: 20, color: AppTheme.accentLight),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              gameName,
-                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          Text(
-                            '${items.length} 个物品',
-                            style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // 物品列表
-                    ...items.map((item) => _buildItemRow(item)),
-                  ],
-                ),
-              );
-            },
+        // ===== 关于 =====
+        Card(
+          color: AppTheme.bgSecondary,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _showAbout,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(children: [
+                Container(width: 44, height: 44,
+                  decoration: BoxDecoration(color: AppTheme.accent.withOpacity(0.2), borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.info_outline, color: AppTheme.accentLight, size: 24)),
+                const SizedBox(width: 14),
+                const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('关于', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  SizedBox(height: 3),
+                  Text('版本 v${AccountService.version}', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                ])),
+                const Icon(Icons.chevron_right, color: AppTheme.textMuted),
+              ]),
+            ),
           ),
         ),
       ],
     );
   }
+}
 
-  Widget _buildItemRow(HistoryItem item) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppTheme.bgTertiary, width: 0.5)),
+/// 全屏 WebView 登录 Steam — 简洁版。
+/// 内嵌 WebView + 顶部 AppBar + 底部一个主按钮。
+/// 右上角菜单提供：刷新、浏览器打开、手动 Cookie 兜底。
+class _SteamLoginPage extends StatefulWidget {
+  final Future<void> Function(String username, String cookie) onSuccess;
+  const _SteamLoginPage({required this.onSuccess});
+
+  @override
+  State<_SteamLoginPage> createState() => _SteamLoginPageState();
+}
+
+class _SteamLoginPageState extends State<_SteamLoginPage> {
+  late WebViewController _controller;
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF1B2838))
+      ..setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
+      ..setNavigationDelegate(NavigationDelegate(
+        onPageStarted: (_) => setState(() => _loading = true),
+        onPageFinished: (_) => setState(() => _loading = false),
+        onNavigationRequest: (req) {
+          if (!req.url.contains('steam') && !req.url.contains('steampowered') && !req.url.contains('valve')) {
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+      ))
+      ..loadRequest(Uri.parse('https://store.steampowered.com/login/?redir=%2F'));
+  }
+
+  Future<void> _completeLogin() async {
+    setState(() => _saving = true);
+    try {
+      final result = await _controller.runJavaScriptReturningResult('document.cookie');
+      final cookie = result.toString().replaceAll('"', '').trim();
+      if (cookie.isEmpty || !cookie.contains('sessionid')) {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('还没检测到登录态，请先在上方页面登录')),
+        );
+        return;
+      }
+      String username = 'Steam User';
+      try {
+        final u = await _controller.runJavaScriptReturningResult('''
+          (() => {
+            for (const s of ['.account_name', '.pulldown_user_name', '.user_name']) {
+              const el = document.querySelector(s);
+              if (el && el.textContent.trim()) return el.textContent.trim();
+            }
+            return '';
+          })()''');
+        final n = u.toString().replaceAll('"', '').trim();
+        if (n.isNotEmpty) username = n;
+      } catch (_) {}
+      await widget.onSuccess(username, cookie);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('登录失败: $e')));
+      }
+    }
+  }
+
+  Future<void> _manualCookie() async {
+    final uCtrl = TextEditingController();
+    final cCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手动输入 Cookie'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('浏览器登录 Steam → F12 → Application → Cookies → 复制 cookie',
+              style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+          const SizedBox(height: 10),
+          TextField(controller: uCtrl, decoration: const InputDecoration(labelText: '用户名（备注）')),
+          const SizedBox(height: 8),
+          TextField(controller: cCtrl, maxLines: 4,
+            decoration: const InputDecoration(labelText: 'Cookie', hintText: 'sessionid=xxx; steamLogin=yyy; ...')),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
       ),
-      child: Row(
-        children: [
-          // 预览图
-          if (item.previewUrl != null)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: CachedNetworkImage(
-                imageUrl: item.previewUrl!,
-                width: 60,
-                height: 60,
-                fit: BoxFit.cover,
-                placeholder: (_, __) => Container(width: 60, height: 60, color: AppTheme.bgInput),
-                errorWidget: (_, __, ___) => Container(
-                  width: 60,
-                  height: 60,
-                  color: AppTheme.bgInput,
-                  child: const Icon(Icons.image_not_supported, size: 20),
-                ),
-              ),
-            )
-          else
-            Container(
-              width: 60,
-              height: 60,
-              decoration: BoxDecoration(
-                color: AppTheme.bgInput,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Icon(Icons.inventory_2, size: 24),
-            ),
-          const SizedBox(width: 12),
+    );
+    if (ok == true && context.mounted) {
+      await widget.onSuccess(
+        uCtrl.text.trim().isEmpty ? 'Steam User' : uCtrl.text.trim(),
+        cCtrl.text.trim(),
+      );
+    }
+  }
 
-          // 物品信息
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.itemName,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${item.formattedTime} · ${item.formattedSize}',
-                  style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                ),
-              ],
-            ),
-          ),
-
-          // 操作按钮
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.download, size: 20),
-                onPressed: () => widget.onRedownload(item.appId, item.workshopId),
-                tooltip: '重新下载',
-                color: AppTheme.accentLight,
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline, size: 20),
-                onPressed: () => _removeItem(item.workshopId),
-                tooltip: '删除记录',
-                color: AppTheme.error,
-              ),
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Steam 登录'),
+        actions: [
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'refresh') _controller.reload();
+              else if (v == 'browser') launchUrl(Uri.parse('https://store.steampowered.com/login'));
+              else if (v == 'manual') _manualCookie();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'refresh', child: Row(children: [Icon(Icons.refresh, size: 18), SizedBox(width: 10), Text('刷新页面')])),
+              PopupMenuItem(value: 'browser', child: Row(children: [Icon(Icons.open_in_browser, size: 18), SizedBox(width: 10), Text('浏览器打开')])),
+              PopupMenuItem(value: 'manual', child: Row(children: [Icon(Icons.edit_note, size: 18), SizedBox(width: 10), Text('手动输入 Cookie')])),
             ],
           ),
         ],
       ),
+      body: Column(children: [
+        Expanded(child: Stack(children: [
+          WebViewWidget(controller: _controller),
+          if (_loading) const Center(child: CircularProgressIndicator()),
+        ])),
+        SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+            decoration: const BoxDecoration(
+              color: AppTheme.bgSecondary,
+              border: Border(top: BorderSide(color: AppTheme.bgTertiary, width: 0.5)),
+            ),
+            child: SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                onPressed: _saving ? null : _completeLogin,
+                icon: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.check, size: 20),
+                label: Text(_saving ? '正在保存...' : '我已登录完成', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.accent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
     );
+  }
+}
+
+/// "已下载内容" 页面
+class _DownloadedItemsPage extends StatefulWidget {
+  final HistoryService historyService;
+  final Function(String appId, String workshopId) onRedownload;
+  const _DownloadedItemsPage({required this.historyService, required this.onRedownload});
+
+  @override
+  State<_DownloadedItemsPage> createState() => _DownloadedItemsPageState();
+}
+
+class _DownloadedItemsPageState extends State<_DownloadedItemsPage> {
+  List<HistoryItem> _items = [];
+  bool _loading = true;
+
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final items = await widget.historyService.getAll();
+    if (mounted) setState(() { _items = items; _loading = false; });
+  }
+
+  Future<void> _removeItem(String workshopId) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('确认删除'), content: const Text('确定删除这条记录？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除')),
+        ],
+      ),
+    );
+    if (confirm == true) { await widget.historyService.remove(workshopId); _load(); }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('已下载内容')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _items.isEmpty
+              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.inbox, size: 56, color: AppTheme.textMuted),
+                  const SizedBox(height: 12),
+                  const Text('还没有下载记录', style: TextStyle(color: AppTheme.textMuted)),
+                ]))
+              : _buildList(),
+    );
+  }
+
+  Widget _buildList() {
+    final groups = <String, List<HistoryItem>>{};
+    for (final item in _items) {
+      final key = item.appId.isEmpty ? 'unknown' : item.appId;
+      groups.putIfAbsent(key, () => []).add(item);
+    }
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Text('共 ${_items.length} 条记录', style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+        const SizedBox(height: 10),
+        for (final entry in groups.entries) ...[
+          Card(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: const BoxDecoration(color: AppTheme.bgTertiary,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+                child: Row(children: [
+                  const Icon(Icons.videogame_asset, size: 18, color: AppTheme.accentLight),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(
+                    entry.value.first.gameName.isEmpty ? 'AppID: ${entry.key}' : entry.value.first.gameName,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                  Text('${entry.value.length} 个', style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                ])),
+              for (final item in entry.value) _row(item),
+            ])),
+          const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
+
+  Widget _row(HistoryItem item) {
+    return Container(padding: const EdgeInsets.all(12),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppTheme.bgTertiary, width: 0.5))),
+      child: Row(children: [
+        if (item.previewUrl != null)
+          ClipRRect(borderRadius: BorderRadius.circular(4),
+            child: CachedNetworkImage(imageUrl: item.previewUrl!, width: 54, height: 54, fit: BoxFit.cover,
+              placeholder: (_,__) => Container(width: 54, height: 54, color: AppTheme.bgInput),
+              errorWidget: (_,__,___) => Container(width: 54, height: 54, color: AppTheme.bgInput, child: const Icon(Icons.image_not_supported, size: 18))))
+        else Container(width: 54, height: 54, decoration: BoxDecoration(color: AppTheme.bgInput, borderRadius: BorderRadius.circular(4)), child: const Icon(Icons.inventory_2, size: 22)),
+        const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(item.itemName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500), maxLines: 1, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 3),
+          Text('${item.formattedTime} · ${item.formattedSize}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+        ])),
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(icon: const Icon(Icons.download, size: 18), onPressed: () => widget.onRedownload(item.appId, item.workshopId), color: AppTheme.accentLight),
+          IconButton(icon: const Icon(Icons.delete_outline, size: 18), onPressed: () => _removeItem(item.workshopId), color: AppTheme.error),
+        ]),
+      ]));
   }
 }

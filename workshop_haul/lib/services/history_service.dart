@@ -68,7 +68,6 @@ class HistoryItem {
 /// 历史记录管理
 class HistoryService {
   static const String _key = 'download_history';
-  static const int _maxItems = 100;
 
   /// 获取所有历史记录
   Future<List<HistoryItem>> getAll() async {
@@ -91,11 +90,6 @@ class HistoryService {
     // 去重 (同 workshopId 更新时间)
     items.removeWhere((i) => i.workshopId == item.workshopId);
     items.insert(0, item);
-
-    // 限制数量
-    if (items.length > _maxItems) {
-      items.removeRange(_maxItems, items.length);
-    }
 
     await _save(items);
   }

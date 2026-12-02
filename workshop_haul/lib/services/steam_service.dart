@@ -106,11 +106,15 @@ class SteamService {
     }
   }
 
-  /// 获取创意工坊物品详情
-  Future<WorkshopItem?> getWorkshopItemDetails(String workshopId) async {
+  /// 获取创意工坊物品详情（可带 Cookie 提高 file_url 命中率）
+  Future<WorkshopItem?> getWorkshopItemDetails(
+    String workshopId, {
+    Map<String, String>? headers,
+  }) async {
     try {
       final response = await http.post(
         Uri.parse(_workshopDetailsUrl),
+        headers: headers,
         body: {
           'itemcount': '1',
           'publishedfileids[0]': workshopId,
