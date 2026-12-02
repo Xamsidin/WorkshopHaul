@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../services/account_service.dart';
 import '../services/steam_service.dart';
@@ -179,6 +180,63 @@ class _DownloadTabState extends State<DownloadTab> {
       _logs.add(msg);
       if (_logs.length > 80) _logs.removeAt(0);
     });
+  }
+
+  /// 导出日志为 txt 文件
+  Future<File?> _exportLogs() async {
+    if (_logs.isEmpty) return null;
+    final buffer = StringBuffer();
+    buffer.writeln('WorkshopHaul 日志导出');
+    buffer.writeln('时间: ${DateTime.now()}');
+    buffer.writeln('AppID: ${_appIdController.text.trim()}');
+    buffer.writeln('WorkshopID: ${_workshopIdController.text.trim()}');
+    buffer.writeln('下载目录: $_downloadDir');
+    buffer.writeln('已登录: ${widget.accountService.isLoggedIn}');
+    buffer.writeln('=' * 50);
+    for (final log in _logs) {
+      buffer.writeln(log);
+    }
+
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/workshop_haul_log_${DateTime.now().millisecondsSinceEpoch}.txt');
+    await file.writeAsString(buffer.toString());
+    return file;
+  }
+
+  Future<void> _exportAndSave() async {
+    try {
+      final file = await _exportLogs();
+      if (file == null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('暂无日志可导出')));
+        return;
+      }
+      // 桌面端用 file_selector 让用户选保存位置
+      if (!Platform.isAndroid) {
+        final location = await getSaveLocation(suggestedName: 'workshop_haul_log.txt');
+        if (location != null) {
+          await file.copy(location.path);
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已导出到: ${location.path}')));
+        }
+      } else {
+        // Android 直接分享
+        await Share.shareXFiles([XFile(file.path)], subject: 'WorkshopHaul 日志');
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导出失败: $e')));
+    }
+  }
+
+  Future<void> _shareLogs() async {
+    try {
+      final file = await _exportLogs();
+      if (file == null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('暂无日志可分享')));
+        return;
+      }
+      await Share.shareXFiles([XFile(file.path)], subject: 'WorkshopHaul 日志');
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('分享失败: $e')));
+    }
   }
 
   Future<void> _startDownload() async {
@@ -482,6 +540,23 @@ class _DownloadTabState extends State<DownloadTab> {
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton.icon(
+                        onPressed: _logs.isEmpty ? null : _exportAndSave,
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: const Text('导出日志', style: TextStyle(fontSize: 12)),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: _logs.isEmpty ? null : _shareLogs,
+                        icon: const Icon(Icons.share_outlined, size: 16),
+                        label: const Text('分享', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
                   ),
                 ],
               ),

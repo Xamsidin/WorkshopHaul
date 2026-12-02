@@ -361,11 +361,25 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
           ..setBackgroundColor(const Color(0xFF1B2838))
           ..setNavigationDelegate(NavigationDelegate(
-            onPageStarted: (_) => setState(() => _mobileLoading = true),
-            onPageFinished: (_) { if (mounted) setState(() => _mobileLoading = false); },
+            onPageStarted: (url) {
+              debugPrint('[WebView] pageStarted: $url');
+              if (mounted) setState(() => _mobileLoading = true);
+            },
+            onPageFinished: (url) {
+              debugPrint('[WebView] pageFinished: $url');
+              if (mounted) setState(() => _mobileLoading = false);
+            },
+            onWebResourceError: (error) {
+              debugPrint('[WebView] resourceError: ${error.description} (${error.errorCode}) url=${error.url}');
+            },
             onNavigationRequest: (req) {
+              debugPrint('[WebView] navRequest: ${req.url}');
               if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
                 return NavigationDecision.navigate;
+              }
+              // steam:// steammobile:// 等协议用系统打开（如果没装对应 App 就忽略）
+              if (req.url.startsWith('steam://') || req.url.startsWith('steammobile://')) {
+                launchUrl(Uri.parse(req.url)).catchError((_) => false);
               }
               return NavigationDecision.prevent;
             },
