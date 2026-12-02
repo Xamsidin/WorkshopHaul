@@ -311,16 +311,26 @@ class _SteamLoginPageState extends State<_SteamLoginPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      // 不硬设 UserAgent，让各平台 WebView 用自己的默认 UA
+      // Android → 移动 Chrome UA → Steam 显示移动版登录
+      // Windows/Linux → 桌面 Chrome UA → Steam 显示桌面版登录
       ..setBackgroundColor(const Color(0xFF1B2838))
-      ..setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => setState(() => _loading = true),
-        onPageFinished: (_) => setState(() => _loading = false),
+        onPageFinished: (_) {
+          if (mounted) setState(() => _loading = false);
+        },
+        onWebResourceError: (error) {
+          debugPrint('WebView error: ${error.description} (${error.errorCode})');
+        },
+        // 只拦非 http(s) 协议（mailto、tel、steam:// 等）
+        // Steam 登录流程中会跳多个域（login.steampowered.com、store.steampowered.com 等），
+        // Cloudflare 验证、SteamGuard 2FA 也不能拦
         onNavigationRequest: (req) {
-          if (!req.url.contains('steam') && !req.url.contains('steampowered') && !req.url.contains('valve')) {
-            return NavigationDecision.prevent;
+          if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
+            return NavigationDecision.navigate;
           }
-          return NavigationDecision.navigate;
+          return NavigationDecision.prevent;
         },
       ))
       ..loadRequest(Uri.parse('https://store.steampowered.com/login/?redir=%2F'));
