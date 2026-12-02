@@ -1,9 +1,14 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+// 登录 WebView：桌面端独立原生窗口 / 移动端口内嵌 WebView
+import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/account_service.dart';
 import '../services/history_service.dart';
@@ -290,8 +295,9 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 }
 
-/// Steam 登录页 — 纯 Flutter 方案，不依赖任何 WebView 原生组件。
-/// 100% 不崩：Android / Windows / Linux 都不会因为缺 WebView 组件而炸进程。
+/// Steam 登录页 — 三端统一 WebView 登录。
+/// 桌面端（Linux/Windows）用 desktop_webview_window：独立原生窗口进程，崩了不炸主 app。
+/// 移动端（Android/iOS）用 webview_flutter：内嵌官方支持，稳定。
 class _SteamLoginPage extends StatefulWidget {
   final Future<void> Function(String username, String cookie) onSuccess;
   const _SteamLoginPage({required this.onSuccess});
@@ -301,187 +307,270 @@ class _SteamLoginPage extends StatefulWidget {
 }
 
 class _SteamLoginPageState extends State<_SteamLoginPage> {
-  final _uCtrl = TextEditingController();
-  final _cCtrl = TextEditingController();
-  bool _obscured = true;
-
   static const _loginUrl = 'https://store.steampowered.com/login/?redir=%2F';
-  static const _faqUrl = 'https://github.com/Xamsidin/WorkshopHaul#readme';
+
+  // 桌面端独立原生窗口
+  Webview? _desktopWindow;
+  final bool _isDesktop = Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+  bool _desktopAvailable = false;
+  bool _desktopChecked = false;
+
+  // 移动端内嵌 WebView
+  WebViewController? _mobileController;
+  bool _mobileLoading = true;
+
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    if (_isDesktop) {
+      // 检查 desktop_webview_window 是否可用
+      final avail = await WebviewWindow.isWebviewAvailable();
+      if (mounted) {
+        setState(() {
+          _desktopAvailable = avail;
+          _desktopChecked = true;
+        });
+      }
+      if (avail) {
+        // 桌面端创建独立原生窗口
+        try {
+          final w = await WebviewWindow.create(
+            configuration: const CreateConfiguration(
+              title: 'Steam 登录 - WorkshopHaul',
+              windowWidth: 1200,
+              windowHeight: 850,
+            ),
+          );
+          w.launch(_loginUrl); // void，不需要 await
+          if (mounted) setState(() => _desktopWindow = w);
+        } catch (e, st) {
+          debugPrint('[Desktop] create window failed: $e\n$st');
+          if (mounted) setState(() => _desktopAvailable = false);
+        }
+      }
+    } else {
+      // 移动端创建内嵌 WebView
+      try {
+        final c = WebViewController()
+          ..setJavaScriptMode(JavaScriptMode.unrestricted)
+          ..setBackgroundColor(const Color(0xFF1B2838))
+          ..setNavigationDelegate(NavigationDelegate(
+            onPageStarted: (_) => setState(() => _mobileLoading = true),
+            onPageFinished: (_) { if (mounted) setState(() => _mobileLoading = false); },
+            onNavigationRequest: (req) {
+              if (req.url.startsWith('http://') || req.url.startsWith('https://')) {
+                return NavigationDecision.navigate;
+              }
+              return NavigationDecision.prevent;
+            },
+          ))
+          ..loadRequest(Uri.parse(_loginUrl));
+        if (mounted) setState(() => _mobileController = c);
+      } catch (e, st) {
+        debugPrint('[Mobile] init webview failed: $e\n$st');
+      }
+    }
+  }
 
   @override
   void dispose() {
-    _uCtrl.dispose();
-    _cCtrl.dispose();
+    // 关掉桌面端窗口
+    _desktopWindow?.close();
     super.dispose();
   }
 
-  Future<void> _save() async {
-    final cookie = _cCtrl.text.trim();
-    if (cookie.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cookie 不能为空')),
-      );
-      return;
+  Future<void> _completeLogin() async {
+    setState(() => _saving = true);
+    try {
+      String cookie = '';
+      String username = 'Steam User';
+
+      if (_isDesktop && _desktopAvailable) {
+        final w = _desktopWindow;
+        if (w == null) throw Exception('原生窗口未就绪');
+        final result = await w.evaluateJavaScript('document.cookie');
+        cookie = (result ?? '').toString().trim();
+
+        // 尝试提取用户名
+        try {
+          final u = await w.evaluateJavaScript('''
+            (() => {
+              for (const s of ['.account_name', '.pulldown_user_name', '.user_name']) {
+                const el = document.querySelector(s);
+                if (el && el.textContent.trim()) return el.textContent.trim();
+              }
+              return '';
+            })()''');
+          final n = (u ?? '').toString().trim();
+          if (n.isNotEmpty) username = n;
+        } catch (_) {}
+
+        // 关掉原生窗口
+        w.close();
+      } else {
+        // 移动端内嵌 WebView
+        final c = _mobileController;
+        if (c == null) throw Exception('WebView 未就绪');
+        final result = await c.runJavaScriptReturningResult('document.cookie');
+        cookie = result.toString().replaceAll('"', '').trim();
+
+        try {
+          final u = await c.runJavaScriptReturningResult('''
+            (() => {
+              for (const s of ['.account_name', '.pulldown_user_name', '.user_name']) {
+                const el = document.querySelector(s);
+                if (el && el.textContent.trim()) return el.textContent.trim();
+              }
+              return '';
+            })()''');
+          final n = u.toString().replaceAll('"', '').trim();
+          if (n.isNotEmpty) username = n;
+        } catch (_) {}
+      }
+
+      if (cookie.isEmpty || !cookie.contains('sessionid')) {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('还没检测到登录态，请先登录完成再点此按钮')),
+        );
+        return;
+      }
+
+      await widget.onSuccess(username, cookie);
+    } catch (e, st) {
+      debugPrint('[Login] complete failed: $e\n$st');
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('登录失败: $e')));
+      }
     }
-    if (!cookie.contains('sessionid')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cookie 里没找到 sessionid，请确认复制完整')),
-      );
-      return;
-    }
-    final username = _uCtrl.text.trim().isEmpty ? 'Steam User' : _uCtrl.text.trim();
-    await widget.onSuccess(username, cookie);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Steam 登录')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          // ------- 步骤 1：打开浏览器 -------
-          _stepCard(
-            number: '1',
-            title: '在外部浏览器里登录 Steam',
-            children: [
-              Text(
-                '内嵌浏览器在部分设备上不稳定，已统一改为调用你系统默认的浏览器。',
-                style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 46,
-                child: ElevatedButton.icon(
-                  onPressed: () => launchUrl(Uri.parse(_loginUrl)),
-                  icon: const Icon(Icons.open_in_browser),
-                  label: const Text('打开 Steam 登录页', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.accent,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // ------- 步骤 2：复制 Cookie -------
-          _stepCard(
-            number: '2',
-            title: '从浏览器复制 Cookie',
-            children: [
-              Text(
-                '登录完成后，在浏览器里按 F12 → 切到 Application / Storage 面板 → Cookies → 点 store.steampowered.com → 把 sessionid、steamLoginSecure、steamLogin、Steam_Language 这几个值合起来一行复制（分号分隔）。',
-                style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
-              ),
-              const SizedBox(height: 12),
-              Row(children: [
-                Expanded(child: OutlinedButton.icon(
-                  onPressed: () => launchUrl(Uri.parse('https://github.com/Xamsidin/WorkshopHaul/blob/main/README_EN.md')),
-                  icon: const Icon(Icons.help_outline, size: 16),
-                  label: const Text('图文教程', style: TextStyle(fontSize: 12)),
-                )),
-                const SizedBox(width: 10),
-                Expanded(child: OutlinedButton.icon(
-                  onPressed: () => _copyHint(),
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: const Text('只复制 sessionid', style: TextStyle(fontSize: 12)),
-                )),
-              ]),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // ------- 步骤 3：粘贴保存 -------
-          _stepCard(
-            number: '3',
-            title: '粘贴并保存',
-            children: [
-              TextField(
-                controller: _uCtrl,
-                decoration: const InputDecoration(
-                  labelText: '用户名（备注，可选）',
-                  prefixIcon: Icon(Icons.person_outline, size: 20),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _cCtrl,
-                maxLines: 6,
-                obscureText: _obscured,
-                decoration: InputDecoration(
-                  labelText: 'Cookie',
-                  hintText: 'sessionid=AAAA...; steamLoginSecure=BBBB...; steamLogin=CCCC...',
-                  prefixIcon: const Icon(Icons.vpn_key, size: 20),
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscured ? Icons.visibility : Icons.visibility_off, size: 20),
-                    onPressed: () => setState(() => _obscured = !_obscured),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              SizedBox(
-                height: 48,
-                child: ElevatedButton.icon(
-                  onPressed: _save,
-                  icon: const Icon(Icons.check, size: 20),
-                  label: const Text('保存登录', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.accent,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-
+    // 桌面端 + 不可用 → 显示错误信息
+    if (_isDesktop && _desktopChecked && !_desktopAvailable) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Steam 登录')),
+        body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(
+          mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.cloud_off, size: 56, color: AppTheme.textMuted),
           const SizedBox(height: 16),
-          Center(child: TextButton.icon(
-            onPressed: () => launchUrl(Uri.parse(_faqUrl)),
-            icon: const Icon(Icons.info_outline, size: 16),
-            label: const Text('遇到问题？查看 README', style: TextStyle(fontSize: 12)),
-          )),
-        ]),
-      ),
-    );
-  }
-
-  Widget _stepCard({required String number, required String title, required List<Widget> children}) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppTheme.bgSecondary,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.bgTertiary),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            width: 26, height: 26, alignment: Alignment.center,
-            decoration: BoxDecoration(color: AppTheme.accent.withOpacity(0.2), shape: BoxShape.circle),
-            child: Text(number, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.accentLight)),
+          const Text('原生浏览器组件不可用', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          Text(Platform.isWindows
+              ? 'Windows 需要安装 WebView2 Runtime（通常 Win10/11 自带）'
+              : Platform.isLinux
+                  ? 'Linux 需要安装: sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev'
+                  : 'macOS 需要系统自带的 WKWebView',
+              style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+              textAlign: TextAlign.center),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.arrow_back),
+            label: const Text('返回'),
           ),
-          const SizedBox(width: 10),
-          Expanded(child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
-        ]),
-        const SizedBox(height: 12),
-        ...children,
-      ]),
-    );
-  }
-
-  Future<void> _copyHint() async {
-    const text = 'sessionid=; steamLoginSecure=; steamLogin=';
-    // 使用 Clipboard 服务
-    await Clipboard.setData(const ClipboardData(text: text));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已复制到剪贴板，到浏览器把等号后面的值填上')),
+        ],
+        ))),
       );
     }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Steam 登录')),
+      body: _isDesktop
+          ? _buildDesktopView()
+          : _buildMobileView(),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+          decoration: const BoxDecoration(
+            color: AppTheme.bgSecondary,
+            border: Border(top: BorderSide(color: AppTheme.bgTertiary, width: 0.5)),
+          ),
+          child: SizedBox(
+            height: 48,
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _saving ? null : _completeLogin,
+              icon: _saving
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.check, size: 20),
+              label: Text(_saving ? '正在保存...' : '我已登录完成',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.accent,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 桌面端视图：只显示状态提示 + 底部按钮（原生浏览器窗口独立弹出）
+  Widget _buildDesktopView() {
+    if (!_desktopChecked) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.open_in_browser, size: 56, color: AppTheme.accent),
+          const SizedBox(height: 16),
+          const Text('浏览器窗口应该已经弹出',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(
+            '在弹出的窗口里完成 Steam 登录后，回到这里点"我已登录完成"按钮。\n如果窗口没弹出来，看看任务栏或 Alt+Tab。',
+            style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 20),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            TextButton.icon(
+              onPressed: () async {
+                if (_desktopWindow != null) {
+                  try { _desktopWindow!.launch(_loginUrl); } catch (_) {}
+                }
+              },
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('重新打开', style: TextStyle(fontSize: 13)),
+            ),
+            const SizedBox(width: 10),
+            TextButton.icon(
+              onPressed: () async {
+                await launchUrl(Uri.parse(_loginUrl));
+              },
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: const Text('用系统浏览器', style: TextStyle(fontSize: 13)),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
+
+  /// 移动端视图：内嵌 WebView
+  Widget _buildMobileView() {
+    if (_mobileController == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return Stack(children: [
+      WebViewWidget(controller: _mobileController!),
+      if (_mobileLoading) const Center(child: CircularProgressIndicator()),
+    ]);
   }
 }
 

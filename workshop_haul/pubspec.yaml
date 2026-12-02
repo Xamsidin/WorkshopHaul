@@ -17,6 +17,10 @@ dependencies:
   file_selector: ^1.0.3
   permission_handler: ^11.3.0
   cached_network_image: ^3.3.1
+  # 登录用 WebView：桌面端用 desktop_webview_window（独立原生窗口，进程崩不炸主 app）
+  # Android/iOS 用 webview_flutter（官方稳定）
+  desktop_webview_window: ^0.3.0
+  webview_flutter: ^4.10.0
 
 dev_dependencies:
   flutter_test:
