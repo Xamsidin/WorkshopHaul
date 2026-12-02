@@ -1,4 +1,4 @@
-package com.workshophaul.workshop_haul
+package com.workshophaul
 
 import io.flutter.embedding.android.FlutterActivity
 
