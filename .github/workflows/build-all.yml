@@ -25,7 +25,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
       - name: Build Linux
         working-directory: workshop_haul
         run: |
@@ -37,7 +37,7 @@ jobs:
           mkdir -p AppDir/usr/bin
           cp -r build/linux/x64/release/bundle/* AppDir/usr/bin/
 
-          printf '#!/bin/bash\nHERE="$(dirname "$(readlink -f "$0")")"\nexport LD_LIBRARY_PATH="$HERE/usr/bin/lib:$LD_LIBRARY_PATH"\nexec "$HERE/usr/bin/workshop_haul" "$@"\n' > AppDir/AppRun
+          printf '#!/bin/bash\nHERE="$(dirname "$(readlink -f "$0")")"\nexport LD_LIBRARY_PATH="$HERE/usr/bin/lib:$LD_LIBRARY_PATH"\nexport WEBKIT_DISABLE_COMPOSITING_MODE=1\nexport WEBKIT_DISABLE_DMABUF_RENDERER=1\nexec "$HERE/usr/bin/workshop_haul" "$@"\n' > AppDir/AppRun
           chmod +x AppDir/AppRun
 
           printf '[Desktop Entry]\nType=Application\nName=WorkshopHaul\nComment=Steam Workshop Downloader\nExec=workshop_haul\nIcon=workshophaul\nCategories=Network;Game;\n' > AppDir/workshophaul.desktop

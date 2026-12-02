@@ -6,6 +6,13 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include <stdlib.h>
+
+// Linux Mint/Ubuntu 等系统上 WebKitGTK 偶发白屏，关闭 GPU 合成模式防护
+static void set_webkit_env() {
+  setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
+  setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+}
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -16,6 +23,9 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
+  // 在 WebView 初始化之前设置环境变量（必须在任何 GTK/WebKit 调用之前）
+  set_webkit_env();
+
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));

@@ -18,6 +18,7 @@ dependencies:
   permission_handler: ^11.3.0
   cached_network_image: ^3.3.1
   webview_flutter: ^4.10.0
+  webview_win_floating: ^3.0.3
 
 dev_dependencies:
   flutter_test:
